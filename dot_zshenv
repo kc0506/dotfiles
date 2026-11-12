@@ -29,3 +29,7 @@ fi
 # itself is only on PATH from .zprofile (login shells).
 MAGICK_PREFIX="/opt/homebrew/opt/imagemagick"
 [ -d "$MAGICK_PREFIX" ] && export MAGICK_HOME="$MAGICK_PREFIX"
+
+# Brave Gate (macOS): scripts that read CDP_PORT (portal's agent-window, tabctl) reach the user's Brave
+# through the gate at 9322 instead of Brave's own debugging port. See ~/main/tools/brave-gate.
+[[ "$OSTYPE" == darwin* ]] && export CDP_PORT=9322
