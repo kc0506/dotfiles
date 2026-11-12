@@ -1,0 +1,94 @@
+#!/bin/bash
+# 自動化專用的 Brave：/Applications/Brave Browser.app 的 APFS clone，bundle ID 改成
+# com.kc0506.brave-automation。macOS 把它當成另一個 app，headless / CDP 實例就不會
+# 搶走 Dock 上正常 Brave 的身分（否則點 Dock 只會喚醒沒有視窗的 headless 程序）。
+#
+#   brave-automation [chromium args...]   啟動（可直接當 Playwright/Puppeteer 的 executablePath）
+#   brave-automation path                 印出 clone 的執行檔路徑
+#   brave-automation refresh              強制重建 clone
+#   brave-automation status               版本與執行中的實例
+#
+# 啟動前會自動檢查 Brave 是否更新過，版本不同就重建（有實例在跑時不動，沿用舊版）。
+# 沒給 --user-data-dir 時自動用新的暫存 profile，絕不碰正常 Brave 的 profile。
+set -euo pipefail
+
+[ "$(uname)" = Darwin ] || { echo "brave-automation: macOS only" >&2; exit 1; }
+
+SRC="/Applications/Brave Browser.app"
+DST="$HOME/Applications/Brave Automation.app"
+BUNDLE_ID="com.kc0506.brave-automation"
+BIN="$DST/Contents/MacOS/Brave Browser"
+LOCK="$HOME/Applications/.brave-automation.lock"
+PB=/usr/libexec/PlistBuddy
+
+log() { echo "brave-automation: $*" >&2; }
+ver() { "$PB" -c "Print CFBundleVersion" "$1/Contents/Info.plist" 2>/dev/null || true; }
+instances() { pgrep -f "^$BIN" 2>/dev/null || true; }
+
+build() {
+  mkdir -p "$HOME/Applications"
+  local tmp="$HOME/Applications/.Brave Automation.building.$$"
+  log "建立 clone（來源 $(ver "$SRC")）..."
+  /bin/cp -cR "$SRC" "$tmp"
+  xattr -cr "$tmp"
+  "$PB" -c "Set CFBundleIdentifier $BUNDLE_ID" -c "Set CFBundleName Brave Automation" "$tmp/Contents/Info.plist"
+  "$PB" -c "Set CFBundleDisplayName Brave Automation" "$tmp/Contents/Info.plist" 2>/dev/null || true
+  codesign --force --deep -s - "$tmp" >/dev/null 2>&1
+  if [ -e "$DST" ]; then
+    local old="$HOME/Applications/.Brave Automation.old.$$"
+    mv "$DST" "$old"
+    mv "$tmp" "$DST"
+    rm -rf "$old"
+  else
+    mv "$tmp" "$DST"
+  fi
+  log "完成：$(ver "$DST")"
+}
+
+ensure() {
+  local force="${1:-0}"
+  [ -d "$SRC" ] || { log "找不到 $SRC"; exit 1; }
+  if [ "$force" != 1 ] && [ -x "$BIN" ] && [ "$(ver "$SRC")" = "$(ver "$DST")" ]; then return 0; fi
+  # 同時多個 agent 呼叫時只讓一個重建
+  local waited=0
+  until mkdir "$LOCK" 2>/dev/null; do
+    if [ $waited -ge 300 ]; then log "等 lock 逾時（$LOCK），可能是殘留，確認沒在重建後手動移除"; exit 1; fi
+    sleep 1; waited=$((waited + 1))
+  done
+  trap 'rmdir "$LOCK" 2>/dev/null || true' EXIT
+  if [ "$force" != 1 ] && [ -x "$BIN" ] && [ "$(ver "$SRC")" = "$(ver "$DST")" ]; then :; # 別人剛建好
+  elif [ -x "$BIN" ] && [ -n "$(instances)" ]; then
+    log "Brave 已更新到 $(ver "$SRC")，但 clone 還有實例在跑，先沿用 $(ver "$DST")"
+  else
+    build
+  fi
+  rmdir "$LOCK" 2>/dev/null || true
+  trap - EXIT
+}
+
+case "${1:-}" in
+  path) ensure; echo "$BIN"; exit 0 ;;
+  refresh) ensure 1; exit 0 ;;
+  status)
+    echo "Brave:      $(ver "$SRC")"
+    echo "clone:      $(ver "$DST")  ($DST)"
+    pids=$(instances)
+    if [ -n "$pids" ]; then echo "執行中:"; ps -o pid=,etime=,args= -p $(echo $pids | tr ' ' ',') | cut -c1-160; else echo "執行中:    無"; fi
+    exit 0 ;;
+  -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
+esac
+
+ensure
+
+extra=(--use-mock-keychain --password-store=basic --no-first-run --no-default-browser-check)
+has_udd=0
+for a in "$@"; do case "$a" in --user-data-dir|--user-data-dir=*) has_udd=1 ;; esac; done
+if [ $has_udd = 0 ]; then
+  tmpdir="${TMPDIR:-/tmp}"
+  udd="${tmpdir%/}/brave-automation/$(date +%Y%m%d-%H%M%S)-$$"
+  mkdir -p "$udd"
+  log "user-data-dir: $udd"
+  extra+=(--user-data-dir="$udd")
+fi
+
+exec "$BIN" "${extra[@]}" "$@"
