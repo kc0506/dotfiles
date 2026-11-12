@@ -52,7 +52,7 @@ ensure() {
   # 同時多個 agent 呼叫時只讓一個重建
   local waited=0
   until mkdir "$LOCK" 2>/dev/null; do
-    if [ $waited -ge 300 ]; then log "等 lock 逾時（$LOCK），可能是殘留，確認沒在重建後手動移除"; exit 1; fi
+    if [ $waited -ge 300 ]; then log "等 lock 逾時（${LOCK}），可能是殘留，確認沒在重建後手動移除"; exit 1; fi
     sleep 1; waited=$((waited + 1))
   done
   trap 'rmdir "$LOCK" 2>/dev/null || true' EXIT

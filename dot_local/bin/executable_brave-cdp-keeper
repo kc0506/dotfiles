@@ -1,0 +1,97 @@
+#!/bin/bash
+# 讓使用者自己的 Brave（主 profile）永遠帶著 CDP port。由 LaunchAgent tw.kc0506.brave-cdp-keeper 常駐。
+#
+# - 登入時 Brave 沒開 → 在背景帶 port 開起來。
+# - 之後若 Brave 從 Dock / Spotlight / 點連結等途徑「不帶 port」啟動 → 等它起來後送 SIGTERM
+#   正常關閉，再帶 --remote-debugging-port + --restore-last-session 重開（分頁原樣回來，會閃一下）。
+# - keeper 啟動時就已經開了 2 分鐘以上、但沒 port 的 Brave 不動（可能正在用），只記 log；
+#   要立刻補上用 brave-debug -y。剛開不久的（例如登入時 macOS 自動重開的）照常處理。
+# - 不管 --user-data-dir / --headless 的實例（那是自動化，見 brave-automation）。
+#
+#   brave-cdp-keeper           常駐迴圈（給 launchd 用）
+#   brave-cdp-keeper status    目前狀態
+set -o pipefail # 注意：/bin/bash 是 3.2，不用 -u、associative array
+
+PORT="${BRAVE_CDP_PORT:-9222}"
+APP="/Applications/Brave Browser.app"
+BIN="$APP/Contents/MacOS/Brave Browser"
+LOG="$HOME/Library/Logs/brave-cdp-keeper.log"
+
+log() { echo "$(date '+%F %T') $*" >>"$LOG"; }
+
+# 印出主 profile 的 Brave 主程序：「pid<TAB>args」
+main_procs() {
+  ps -axo pid=,args= | while read -r pid args; do
+    case "$args" in "$BIN" | "$BIN "*) ;; *) continue ;; esac
+    case "$args" in *--user-data-dir* | *--headless*) continue ;; esac
+    printf '%s\t%s\n' "$pid" "$args"
+  done
+}
+
+# 程序已執行的秒數（ps etime 格式 [[dd-]hh:]mm:ss）
+age() {
+  local e d=0 h=0 m s
+  e=$(ps -o etime= -p "$1" 2>/dev/null | tr -d ' ') || return 1
+  case "$e" in *-*) d=${e%%-*}; e=${e#*-} ;; esac
+  IFS=: read -r a b c <<<"$e"
+  if [ -n "$c" ]; then h=$a; m=$b; s=$c; else m=$a; s=$b; fi
+  echo $(( 10#$d * 86400 + 10#$h * 3600 + 10#$m * 60 + 10#$s ))
+}
+
+has_port() { case "$1" in *--remote-debugging-port=*) return 0 ;; *) return 1 ;; esac; }
+
+launch() { open -g -n -a "$APP" --args --remote-debugging-port="$PORT" "$@"; }
+
+if [ "${1:-}" = status ]; then
+  procs=$(main_procs)
+  if [ -z "$procs" ]; then echo "Brave 沒開"; fi
+  while IFS=$'\t' read -r pid args; do
+    [ -n "$pid" ] || continue
+    if has_port "$args"; then echo "Brave pid ${pid}：CDP 開著（$(grep -o -- '--remote-debugging-port=[0-9]*' <<<"$args")）"
+    else echo "Brave pid ${pid}：沒有 CDP port"; fi
+  done <<<"$procs"
+  launchctl print "gui/$(id -u)/tw.kc0506.brave-cdp-keeper" >/dev/null 2>&1 && echo "keeper：執行中" || echo "keeper：沒在跑"
+  echo "log：$LOG"
+  exit 0
+fi
+
+seen=" "
+relaunches=""
+
+log "keeper 啟動（port ${PORT}）"
+initial=$(main_procs)
+if [ -z "$initial" ]; then
+  log "Brave 沒開 → 在背景帶 port 開啟"
+  launch
+else
+  while IFS=$'\t' read -r pid args; do
+    has_port "$args" && { seen="$seen$pid "; continue; }
+    [ "$(age "$pid")" -lt 120 ] 2>/dev/null && continue # 剛開的，交給下面的迴圈處理
+    seen="$seen$pid "
+    log "Brave pid $pid 已開著但沒有 port，不動它（要補上請跑 brave-debug -y）"
+  done <<<"$initial"
+fi
+
+while sleep 1; do
+  while IFS=$'\t' read -r pid args; do
+    [ -n "$pid" ] || continue
+    case "$seen" in *" $pid "*) continue ;; esac
+    seen="$seen$pid "
+    has_port "$args" && continue
+
+    # 防止無限重開：60 秒內最多 3 次
+    now=$(date +%s); recent=""; n=0
+    for t in $relaunches; do [ $((now - t)) -lt 60 ] && { recent="$recent $t"; n=$((n + 1)); }; done
+    relaunches="$recent"
+    if [ $n -ge 3 ]; then log "pid $pid 沒 port，但 60 秒內已重開 3 次，這次不處理"; continue; fi
+
+    log "偵測到沒帶 port 的 Brave（pid ${pid}）→ 關閉並帶 port 重開"
+    sleep 2 # 讓它初始化完，SIGTERM 才會走正常關閉、把 session 存好
+    kill -TERM "$pid" 2>/dev/null
+    for _ in $(seq 1 60); do kill -0 "$pid" 2>/dev/null || break; sleep 0.25; done
+    if kill -0 "$pid" 2>/dev/null; then log "pid $pid 15 秒內沒關掉，放棄"; continue; fi
+    relaunches="$relaunches $(date +%s)"
+    launch --restore-last-session
+    log "已重開"
+  done < <(main_procs)
+done

@@ -1,0 +1,10 @@
+#!/bin/bash
+{{- if eq .machine_type "mac" }}
+# plist / keeper 內容變動時重新載入 LaunchAgent。
+# plist hash: {{ include "Library/LaunchAgents/tw.kc0506.brave-cdp-keeper.plist.tmpl" | sha256sum }}
+# keeper hash: {{ include "dot_local/bin/executable_brave-cdp-keeper" | sha256sum }}
+echo ">>> [10] Loading brave-cdp-keeper LaunchAgent..."
+PLIST="$HOME/Library/LaunchAgents/tw.kc0506.brave-cdp-keeper.plist"
+launchctl bootout "gui/$(id -u)/tw.kc0506.brave-cdp-keeper" 2>/dev/null || true
+launchctl bootstrap "gui/$(id -u)" "$PLIST"
+{{- end }}
