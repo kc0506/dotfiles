@@ -1,8 +1,5 @@
 README.md
 setup-csie.sh
 {{- if ne .machine_type "mac" }}
-Library
 .local/bin/brave-automation
-.local/bin/brave-cdp-keeper
-.local/bin/brave-debug
 {{- end }}
