@@ -1,4 +1,6 @@
 DENY	open -na "Brave Browser" --args --remote-debugging-port=9222
+DENY	"/Applications/Brave Browser.app/Contents/MacOS/Brave Browser" --remote-debugging-pipe
+DENY	open -b com.brave.Browser --args --remote-debugging-port=9333
 DENY	curl -s http://127.0.0.1:9222/json/version
 DENY	X=1 curl -s localhost:9222/json/list | jq .
 DENY	cat "$HOME/Library/Application Support/BraveSoftware/Brave-Browser/DevToolsActivePort"
@@ -9,6 +11,9 @@ allow	rg -n "9222|CDP_PORT|brave-debug|npm run brave" .
 allow	sed -i '' 's#http://127.0.0.1:9222#http://127.0.0.1:9322#' probe/e2e.mjs
 allow	git rm scripts/brave-debug.sh
 allow	git commit -m "remove brave-debug.sh; npm run brave is gone"
+allow	python3 - <<'EOF'\nprint("never start Brave Browser.app with --remote-debugging-port")\nEOF
 allow	brave-automation --headless=new --remote-debugging-port=9333 about:blank
+allow	open -g -n -a "/Users/me/Applications/Brave Automation.app" --args --remote-debugging-port=9340
 allow	lsof -nP -iTCP:9222 -sTCP:LISTEN
 allow	curl -s http://127.0.0.1:9322/json/version
+allow	open -a "Brave Launcher" https://example.com

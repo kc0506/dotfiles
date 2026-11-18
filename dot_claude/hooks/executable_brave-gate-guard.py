@@ -58,13 +58,25 @@ def commands(cmd: str) -> list[list[str]]:
     return norm
 
 
-def launches_real_brave_with_port(cmd: str) -> bool:
-    return (
-        "--remote-debugging-port" in cmd
-        and re.search(r"Brave Browser(\.app)?|com\.brave\.Browser|-a\s+['\"]?Brave", cmd) is not None
-        and "Brave Automation" not in cmd
-        and "brave-automation" not in cmd
-    )
+def launches_real_brave_with_debugging(cmd: str) -> bool:
+    """Running the user's Brave (its binary, or `open -a "Brave Browser"`) with a debugging switch.
+    brave-host owns that Brave (--remote-debugging-pipe); a second debugging channel bypasses Brave Gate."""
+    for argv in commands(cmd):
+        if not any(a.startswith(("--remote-debugging-port", "--remote-debugging-pipe")) for a in argv):
+            continue
+        exe = argv[0]
+        if exe.endswith("Brave Browser.app/Contents/MacOS/Brave Browser"):
+            return True
+        if os.path.basename(exe) == "open":
+            rest = argv[1:]
+            for i, a in enumerate(rest):
+                if a in ("-a", "-na", "-ga", "-gna") and i + 1 < len(rest) and rest[i + 1] in ("Brave Browser", "Brave Browser.app"):
+                    return True
+                if a in ("-b", "-nb") and i + 1 < len(rest) and rest[i + 1] == "com.brave.Browser":
+                    return True
+                if a.endswith("/Brave Browser.app"):
+                    return True
+    return False
 
 
 def reads_active_port(cmd: str) -> bool:
@@ -92,7 +104,10 @@ def runs_brave_debug(cmd: str) -> bool:
 
 
 RULES = [
-    (launches_real_brave_with_port, "不要用 --remote-debugging-port 啟動使用者的 Brave：這會繞過 Brave Gate 的同意機制。"),
+    (
+        launches_real_brave_with_debugging,
+        "不要帶遠端偵錯參數啟動使用者的 Brave：它由 brave-host 管理，另開偵錯通道會繞過 Brave Gate。",
+    ),
     (reads_active_port, "不要直接讀 Brave 的 DevToolsActivePort 去連 Brave 本體。"),
     (hits_brave_port, "9222 是 Brave 本體的 debug port，不要直接連。"),
     (runs_brave_debug, "brave-debug／npm run brave 會帶 --remote-debugging-port 重開使用者的 Brave，已停用。"),
