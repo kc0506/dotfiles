@@ -1,6 +1,6 @@
 #!/bin/bash
 {{- if eq .machine_type "csie" }}
-echo ">>> [00] Setting up symlinks to /tmp2..."
+echo ">>> [00] Setting up symlinks to ~/tmp2 (bulk disk)..."
 
 # Symlink large directories to /tmp2 to save home directory space.
 # run_onchange_before_: must run before chezmoi writes files under these paths.
@@ -8,7 +8,20 @@ echo ">>> [00] Setting up symlinks to /tmp2..."
 # chezmoi replaces such a symlink with a real dir on every apply.
 # /tmp2 gets wiped periodically; re-running this recreates empty targets.
 
-SYMLINK_BASE="/tmp2/$(whoami)/.symlinks"
+# Bulk storage: ~/tmp2 points at the per-machine scratch disk. Normally /tmp2/$USER; when
+# that is not writable (2026-11 CSIE incident: /tmp2 locked by root), /var/tmp/$USER.
+# CSIE_BULK overrides both. An existing ~/tmp2 link to a writable dir is kept.
+bulk_dir() {
+    if [ -n "${CSIE_BULK:-}" ]; then echo "$CSIE_BULK"; return; fi
+    if [ -L "$HOME/tmp2" ] && [ -w "$(readlink -f "$HOME/tmp2")" ]; then readlink -f "$HOME/tmp2"; return; fi
+    local u; u=$(whoami)
+    if mkdir -p "/tmp2/$u" 2>/dev/null && [ -w "/tmp2/$u" ]; then echo "/tmp2/$u"; return; fi
+    mkdir -p "/var/tmp/$u" && chmod 700 "/var/tmp/$u" && echo "/var/tmp/$u"
+}
+BULK=$(bulk_dir)
+ln -sfn "$BULK" "$HOME/tmp2"
+
+SYMLINK_BASE="$HOME/tmp2/.symlinks"
 
 mklink() {
     local name="$1"
@@ -51,6 +64,4 @@ mklink .local/lib
 mklink .local/share
 mklink miniforge3
 
-# Convenience link
-ln -sfn "/tmp2/$(whoami)" "$HOME/tmp2"
 {{- end }}

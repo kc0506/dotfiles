@@ -2,7 +2,7 @@
 
 {{ if eq $machine_type "csie" -}}
 # Top-level key: must come before any [table] header, or TOML puts it in that table.
-sourceDir = "/tmp2/{{ .chezmoi.username }}/.chezmoi-source"
+sourceDir = "{{ .chezmoi.homeDir }}/tmp2/.chezmoi-source"
 
 {{ end -}}
 [edit]
