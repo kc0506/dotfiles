@@ -123,7 +123,11 @@ ssh meow2 'cd ~/tmp2/<proj> && export UV_CACHE_DIR=~/tmp2/.symlinks/.cache/uv HF
 
 ## meow2 直連 IP 有問題時：經 meow1 跳板
 
-2026-11-16 起 meow2 直連不通時，用 `ProxyJump b10401006@meow1.csie.ntu.edu.tw`（使用者明確同意走這條）。ControlMaster 經跳板時會斷（`mux_client_request_session: ... Broken pipe`），自動重連，無害；但每次指令都是一次新連線，輪詢更要寫成遠端單一連線。
+meow2 直連被 fail2ban 封鎖時，**使用者同意經 meow1 跳板**（2026-11-16、2026-11-29 兩次確認）：在 `~/.ssh/config` 的 `Host meow2` 加 `ProxyJump b10401006@meow1.csie.ntu.edu.tw`（2026-11-29 起已加，直連恢復後拿掉）。這是使用者的決定，下面「不要繞過封鎖」指的是沒問過使用者就自己繞。
+
+`~/.ssh/config` 對 meow1／meow2／ws1–10／`*.csie.ntu.edu.tw` 開了連線共用（`ControlMaster auto`、`ControlPath ~/.ssh/cm-%C`、`ControlPersist 10m`）：第一次登入後，之後的 `ssh meow2 '…'` 共用同一條連線（實測 1.08 s → 0.07 s），fail2ban 看不到新登入。`ssh -O check meow2` 看主連線、`ssh -O exit meow2` 關掉。
+
+（舊紀錄）2026-11-16 起 meow2 直連不通時改走跳板。ControlMaster 經跳板時會斷（`mux_client_request_session: ... Broken pipe`），自動重連，無害；但每次指令都是一次新連線，輪詢更要寫成遠端單一連線。
 
 ## 等待遠端任務：不要反覆 ssh 輪詢
 
@@ -136,7 +140,7 @@ meow2 有 **fail2ban**，短時間大量 ssh 連線會被封 IP（2026-11-15：�
   不要在本機寫 `until ssh …; do sleep …; done`。
 - 輪詢條件必須能真的變成立；路徑或計畫改變（改在本機跑、搬資料夾）時，先停掉相關的等待迴圈。
 - 用 Bash 背景任務等待時，記下 PID；工作結束前確認沒有殘留：`ps -Ao pid,etime,args | grep 'ssh meow2'`。
-- 被封時（`Connection refused`、ws1 正常）：先停掉本機所有連 meow2 的迴圈，回報用戶；**不要從 ws1 等其他主機跳進 meow2 繞過封鎖**。判斷是不是被封：從 meow1 測 `timeout 6 bash -c "</dev/tcp/meow2.csie.ntu.edu.tw/22"`，meow1 通、家裡不通就是被封（只測 port，不登入）。
+- 被封時（`Connection refused`、ws1 正常）：先停掉本機所有連 meow2 的迴圈，回報用戶；**沒問過使用者，不要從 ws1 等其他主機跳進 meow2 繞過封鎖**（使用者已同意的跳板見上一節）。判斷是不是被封：從 meow1 測 `timeout 6 bash -c "</dev/tcp/meow2.csie.ntu.edu.tw/22"`，meow1 通、家裡不通就是被封（只測 port，不登入）。
 - **沒有迴圈也會被封**（2026-11-29）：幾個 subagent 同時開發 sentinel-lab，各自跑 `bin/lab-release`、`infra/reload-control.sh`、`bin/lab-dev`、一次一條的 `ssh meow2 '…'`，一天上千次短連線，家裡的 IPv4 和 IPv6 都被拒（同網路的 win4090 也被拒）。所以：
   - 一連串指令合成一條 ssh；
   - 派 subagent／fork 會碰 meow2 時，在說明裡寫進這一節（fail2ban、合併指令、不准輪詢）。
