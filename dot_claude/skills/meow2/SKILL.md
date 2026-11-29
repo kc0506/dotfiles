@@ -142,7 +142,7 @@ meow2 有 **fail2ban**，短時間大量 ssh 連線會被封 IP（2026-11-15：�
 - 用 Bash 背景任務等待時，記下 PID；工作結束前確認沒有殘留：`ps -Ao pid,etime,args | grep 'ssh meow2'`。
 - 被封時（`Connection refused`、ws1 正常）：先停掉本機所有連 meow2 的迴圈，回報用戶；**沒問過使用者，不要從 ws1 等其他主機跳進 meow2 繞過封鎖**（使用者已同意的跳板見上一節）。判斷是不是被封：從 meow1 測 `timeout 6 bash -c "</dev/tcp/meow2.csie.ntu.edu.tw/22"`，meow1 通、家裡不通就是被封（只測 port，不登入）。
 - **沒有迴圈也會被封**（2026-11-29）：幾個 subagent 同時開發 sentinel-lab，各自跑 `bin/lab-release`、`infra/reload-control.sh`、`bin/lab-dev`、一次一條的 `ssh meow2 '…'`，一天上千次短連線，家裡的 IPv4 和 IPv6 都被拒（同網路的 win4090 也被拒）。所以：
-  - 一連串指令合成一條 ssh；
+  - 已開 ControlMaster（見「meow2 直連 IP 有問題時」一節）後，一般指令一條一條下也不會產生新登入；但主連線斷掉（閒置 10 分鐘、跳板 Broken pipe）、不是用這台 Mac 的設定連、或同時開超過 10 個頻道時，會退回每條都重新登入。所以等待一律寫成遠端單一連線、有期限；同一件事的步驟合成一條；不必為了 fail2ban 刻意合併一般指令；
   - 派 subagent／fork 會碰 meow2 時，在說明裡寫進這一節（fail2ban、合併指令、不准輪詢）。
 - meow2、ws1 **都是 timeout**（不是 refused），連 ping 都不通：多半是系上停機，不是被封。先看 nasalab 公告 `https://wslab.csie.ntu.edu.tw/`（首頁「最新公告」），再用 `nc -z -G 5 www.csie.ntu.edu.tw 443` 對照：系網站通、工作站不通，就是工作站停機。2026-11-23 起，系上因資安事件把 LDAP 下線，ws1–ws10、meow1–meow3 全部停機；11/27 meow2 恢復，主機重建（host key 換新，ED25519 `SHA256:C+TA2ejEuUbdunDzQfYkJkJ3XSScRWFBSkY+cwIV/MM`）、密碼要走 SSO Hero 重設、home 是全新的（authorized_keys、`~/.config`、`~/.ssh` 都重放過）。
 
