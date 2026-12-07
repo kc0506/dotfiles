@@ -67,7 +67,8 @@ BRAVE_GATE_PURPOSE="把 NTU COOL 的作業期限整理成表：只讀，不點�
 ## 自動化用的 Brave（brave-automation）
 
 - CLI：`brave-automation --headless=new --remote-debugging-port=9333 …`。沒給 `--user-data-dir` 時，會自動用新的暫存 profile。
-- Playwright／Puppeteer：`executablePath` 設成 `brave-automation path` 印出的路徑，或 `~/.local/bin/brave-automation`。
+- Playwright／Puppeteer、自己 spawn：`executablePath` 一律設成啟動腳本 `~/.local/bin/brave-automation`。**不要**用 `brave-automation path` 印出的執行檔直接啟動：那會跳過腳本加上的 `--use-mock-keychain` 等參數，macOS 會跳出「Brave Automation 想使用鑰匙圈的 Brave Safe Storage」要使用者輸入密碼（2026-12-07：一個 agent 這樣啟動 headless 實例，視窗反覆跳出）。`path` 只拿來看版本、排錯。
+- 自己組參數時也要帶 `--use-mock-keychain`；不需要 Brave 特性的 headless 量測，用 Playwright 內建的 Chromium／chrome-headless-shell 更單純。
 - port 用 9333 以上。用完要關掉自己開的實例。預設用 headless：有視窗的實例啟動時會變成作用中的 app，搶走使用者的焦點。
 - 不要直接執行 `/Applications/Brave Browser.app` 開 headless：macOS 會把它當成使用者的 Brave，使用者點 Dock 時只會喚醒那個沒有視窗的程序。
 

@@ -67,7 +67,7 @@ ensure() {
 }
 
 case "${1:-}" in
-  path) ensure; echo "$BIN"; exit 0 ;;
+  path) ensure; log "注意：直接啟動這個執行檔會跳過 --use-mock-keychain，macOS 會跳鑰匙圈密碼視窗。啟動請一律用 $0（Playwright 的 executablePath 也設成它）。"; echo "$BIN"; exit 0 ;;
   refresh) ensure 1; exit 0 ;;
   status)
     echo "Brave:      $(ver "$SRC")"
