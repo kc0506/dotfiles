@@ -1,0 +1,377 @@
+#!/usr/bin/python3 -I
+"""cc-usage: let Claude Code (and you) see subscription quota and context usage.
+
+Claude Code hands the statusline a JSON snapshot (rate_limits, context_window,
+cost) on every refresh. `cc-usage tap` sits in front of the statusline command,
+saves that snapshot per session, and passes stdin through unchanged.
+
+  cc-usage            show usage for this session (CLAUDE_CODE_SESSION_ID)
+  cc-usage --json     same, machine readable
+  cc-usage tap        statusline tap: `cc-usage tap | <real statusline cmd>`
+  cc-usage hook       Claude Code hook (UserPromptSubmit / PostToolUse):
+                      silent unless a threshold is crossed, once per level
+
+Data lives in ~/.claude/usage/: sessions/<id>.json (latest snapshot),
+history.jsonl (rate-limit changes only), alerts/<id>.json (hook state).
+
+Kept compatible with the system python (3.9) so hooks start fast.
+"""
+import json
+import os
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+ROOT = Path(os.environ.get("CC_USAGE_DIR", Path.home() / ".claude" / "usage"))
+SESSIONS = ROOT / "sessions"
+ALERTS = ROOT / "alerts"
+HISTORY = ROOT / "history.jsonl"
+
+# Each session's rate_limits are what *its* last API response said; idle
+# sessions keep old numbers. Usage only grows within a window, so the current
+# value is the max over sessions for the latest unexpired window.
+# Context / cost always come from the own session.
+STALE_LIMITS_S = 15 * 60  # mention it when no session saw a change for this long
+
+
+def _levels(env, default):
+    raw = os.environ.get(env)
+    if not raw:
+        return default
+    try:
+        return sorted(float(x) for x in raw.split(",") if x.strip())
+    except ValueError:
+        return default
+
+
+LEVELS = {
+    "five_hour": _levels("CC_USAGE_5H_LEVELS", [80.0, 90.0, 95.0]),
+    "seven_day": _levels("CC_USAGE_7D_LEVELS", [90.0, 95.0]),
+    "model": _levels("CC_USAGE_MODEL_LEVELS", [90.0, 95.0]),
+    "context": _levels("CC_USAGE_CONTEXT_LEVELS", [70.0, 85.0]),
+}
+
+
+# ---------------------------------------------------------------- storage
+
+def _atomic_write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(".%s.%d.tmp" % (path.name, os.getpid()))
+    tmp.write_text(text)
+    os.replace(tmp, path)
+
+
+def _read_json(path):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def _safe_id(sid):
+    return "".join(c for c in str(sid) if c.isalnum() or c in "-_")[:80]
+
+
+def _limits_signature(rl):
+    """What counts as a change worth a history line."""
+    if not isinstance(rl, dict):
+        return None
+    sig = {}
+    for key in ("five_hour", "seven_day"):
+        w = rl.get(key) or {}
+        sig[key] = [w.get("used_percentage"), w.get("resets_at")]
+    sig["model_scoped"] = [
+        [m.get("display_name"), m.get("utilization"), m.get("resets_at")]
+        for m in (rl.get("model_scoped") or [])
+        if isinstance(m, dict)
+    ]
+    return sig
+
+
+def cmd_tap():
+    raw = sys.stdin.buffer.read()
+    # Pass through first: the statusline must never break because of us.
+    try:
+        sys.stdout.buffer.write(raw)
+        sys.stdout.flush()
+    except BrokenPipeError:
+        pass
+    try:
+        data = json.loads(raw)
+        sid = _safe_id(data.get("session_id") or "")
+        if not sid:
+            return 0
+        now = time.time()
+        data["_captured_at"] = now
+        path = SESSIONS / ("%s.json" % sid)
+        prev = _read_json(path) or {}
+        rl = data.get("rate_limits")
+        sig = _limits_signature(rl)
+        # rate_limits only move when *this* session gets an API response, so a
+        # change against its own previous snapshot is fresh data worth logging.
+        if sig is not None and sig != _limits_signature(prev.get("rate_limits")):
+            data["_limits_at"] = now
+        else:
+            data["_limits_at"] = prev.get("_limits_at")
+        _atomic_write(path, json.dumps(data))
+        if data["_limits_at"] == now:
+            ROOT.mkdir(parents=True, exist_ok=True)
+            with HISTORY.open("a") as f:
+                f.write(json.dumps({"t": now, "session_id": sid,
+                                    "model": (data.get("model") or {}).get("id"),
+                                    "rate_limits": rl}) + "\n")
+    except Exception:
+        pass
+    return 0
+
+
+# ---------------------------------------------------------------- reading
+
+def _snapshots():
+    out = []
+    if not SESSIONS.is_dir():
+        return out
+    for p in SESSIONS.glob("*.json"):
+        d = _read_json(p)
+        if isinstance(d, dict):
+            out.append(d)
+    out.sort(key=lambda d: d.get("_captured_at") or 0, reverse=True)
+    return out
+
+
+def _iso_to_epoch(s):
+    if not s:
+        return None
+    try:
+        return datetime.fromisoformat(str(s).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def _burn(key, resets_at, pct, now):
+    """Percent per hour over the last hour of history, same window only."""
+    if pct is None or not HISTORY.exists():
+        return None
+    try:
+        # history is small (one line per change); read the tail
+        lines = HISTORY.read_text().splitlines()[-2000:]
+    except OSError:
+        return None
+    first = None
+    for line in lines:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if e.get("t", 0) < now - 3600:
+            continue
+        w = ((e.get("rate_limits") or {}).get(key)) or {}
+        if w.get("resets_at") != resets_at or w.get("used_percentage") is None:
+            continue
+        first = (e["t"], w["used_percentage"])
+        break
+    if not first:
+        return None
+    dt = now - first[0]
+    if dt < 600:  # need at least 10 minutes of evidence
+        return None
+    return (pct - first[1]) / dt * 3600
+
+
+def collect(session_id=None):
+    now = time.time()
+    snaps = _snapshots()
+    sid = _safe_id(session_id or os.environ.get("CLAUDE_CODE_SESSION_ID") or "")
+    own = next((s for s in snaps if sid and s.get("session_id") == sid), None)
+
+    result = {"now": now, "session_id": sid or None, "limits": [], "context": None,
+              "cost_usd": None, "limits_age_s": None, "session_age_s": None}
+
+    windows = {}  # key -> {label, pct, resets_at}
+    fresh_at = None
+
+    def offer(key, label, pct, ra):
+        if pct is None or (ra is not None and ra <= now):
+            return
+        cur = windows.get(key)
+        if (cur is None or (ra or 0) > (cur["resets_at"] or 0)
+                or ((ra or 0) == (cur["resets_at"] or 0) and pct > cur["used_percentage"])):
+            windows[key] = {"key": key, "label": label, "used_percentage": pct,
+                            "resets_at": ra}
+
+    for s in snaps:
+        rl = s.get("rate_limits")
+        if not isinstance(rl, dict):
+            continue
+        la = s.get("_limits_at")
+        if la and (fresh_at is None or la > fresh_at):
+            fresh_at = la
+        for key, label in (("five_hour", "5h"), ("seven_day", "7d")):
+            w = rl.get(key) or {}
+            offer(key, label, w.get("used_percentage"), w.get("resets_at"))
+        for m in rl.get("model_scoped") or []:
+            if isinstance(m, dict):
+                name = m.get("display_name") or "model"
+                offer("model:%s" % name, "%s 7d" % name, m.get("utilization"),
+                      _iso_to_epoch(m.get("resets_at")))
+
+    if fresh_at:
+        result["limits_age_s"] = now - fresh_at
+    order = {"five_hour": 0, "seven_day": 1}
+    for w in sorted(windows.values(), key=lambda w: (order.get(w["key"], 2), w["key"])):
+        w["burn_per_hour"] = (_burn(w["key"], w["resets_at"], w["used_percentage"], now)
+                              if w["key"] in order else None)
+        result["limits"].append(w)
+
+    if own:
+        result["session_age_s"] = now - (own.get("_captured_at") or 0)
+        cw = own.get("context_window") or {}
+        if cw.get("used_percentage") is not None or cw.get("context_window_size"):
+            cu = cw.get("current_usage") or {}
+            used_tokens = sum((cu.get(k) or 0) for k in (
+                "input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
+            result["context"] = {"used_percentage": cw.get("used_percentage"),
+                                 "used_tokens": used_tokens or None,
+                                 "size": cw.get("context_window_size")}
+        cost = own.get("cost") or {}
+        result["cost_usd"] = cost.get("total_cost_usd")
+        result["model"] = (own.get("model") or {}).get("display_name")
+    return result
+
+
+# ---------------------------------------------------------------- render
+
+def _dur(sec):
+    sec = max(0, int(sec))
+    d, r = divmod(sec, 86400)
+    h, r = divmod(r, 3600)
+    m = r // 60
+    if d:
+        return "%dd%dh" % (d, h)
+    if h:
+        return "%dh%02dm" % (h, m)
+    return "%dm" % m
+
+
+def _k(n):
+    return "%dk" % round(n / 1000) if n and n >= 1000 else str(n)
+
+
+def render(r):
+    now = r["now"]
+    lines = []
+    for lim in r["limits"]:
+        s = "%-10s %3.0f%%" % (lim["label"], lim["used_percentage"])
+        ra = lim.get("resets_at")
+        if ra:
+            s += "  resets %s (in %s)" % (
+                datetime.fromtimestamp(ra).strftime("%m-%d %H:%M"), _dur(ra - now))
+        b = lim.get("burn_per_hour")
+        if b is not None and b > 0.05:
+            s += "  +%.1f%%/h" % b
+            if ra:
+                proj = lim["used_percentage"] + b * max(0, ra - now) / 3600
+                if proj >= 100:
+                    s += ", hits 100%% in %s" % _dur(
+                        (100 - lim["used_percentage"]) / b * 3600)
+                else:
+                    s += ", ~%.0f%% at reset" % proj
+        lines.append(s)
+    if not r["limits"]:
+        lines.append("quota      no data yet (statusline tap has not run)")
+    elif r["limits_age_s"] and r["limits_age_s"] > STALE_LIMITS_S:
+        lines.append("           (quota numbers last moved %s ago)" % _dur(r["limits_age_s"]))
+
+    c = r.get("context")
+    if c:
+        s = "%-10s %3.0f%%" % ("context", c["used_percentage"] or 0)
+        if c.get("used_tokens") and c.get("size"):
+            s += "  %s / %s tokens" % (_k(c["used_tokens"]), _k(c["size"]))
+        lines.append(s)
+    if r.get("cost_usd") is not None:
+        lines.append("%-10s $%.2f (API-equivalent, this session)" % ("cost", r["cost_usd"]))
+    if r["session_id"] and r.get("session_age_s") is None:
+        lines.append("(no snapshot for this session yet; context/cost unavailable)")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- hook
+
+def cmd_hook():
+    try:
+        inp = json.loads(sys.stdin.read() or "{}")
+    except ValueError:
+        inp = {}
+    event = inp.get("hook_event_name") or "PostToolUse"
+    sid = _safe_id(inp.get("session_id") or os.environ.get("CLAUDE_CODE_SESSION_ID") or "")
+    if not sid:
+        return 0
+    r = collect(sid)
+    state_path = ALERTS / ("%s.json" % sid)
+    state = _read_json(state_path) or {}
+    msgs = []
+
+    def check(key, group, pct, window):
+        levels = [lv for lv in LEVELS[group] if pct >= lv]
+        if not levels:
+            # dropped back (new window, compaction): forget so it can fire again
+            state.pop(key, None)
+            return False
+        top = levels[-1]
+        prev = state.get(key) or {}
+        if prev.get("window") == window and prev.get("level", -1) >= top:
+            return False
+        state[key] = {"window": window, "level": top}
+        return True
+
+    # Within a window usage only grows and expired windows are dropped, so the
+    # numbers are safe to alert on however long ago they last moved.
+    for lim in r["limits"]:
+        group = "model" if lim["key"].startswith("model:") else lim["key"]
+        if check(lim["key"], group, lim["used_percentage"], lim.get("resets_at")):
+            s = "%s quota at %.0f%%" % (lim["label"], lim["used_percentage"])
+            if lim.get("resets_at"):
+                s += ", resets in %s" % _dur(lim["resets_at"] - r["now"])
+            msgs.append(s)
+    c = r.get("context")
+    if c and c.get("used_percentage") is not None:
+        if check("context", "context", c["used_percentage"], None):
+            msgs.append("context window at %.0f%%" % c["used_percentage"])
+
+    if not msgs:
+        if state != (_read_json(state_path) or {}):
+            _atomic_write(state_path, json.dumps(state))
+        return 0
+    _atomic_write(state_path, json.dumps(state))
+    text = ("[cc-usage] " + "; ".join(msgs) +
+            ". Run `cc-usage` for details and weigh this before starting "
+            "costly work (workflows, many subagents, long loops).")
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": event,
+                                             "additionalContext": text}}))
+    return 0
+
+
+# ---------------------------------------------------------------- main
+
+def main(argv):
+    if argv and argv[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0
+    if argv and argv[0] == "tap":
+        return cmd_tap()
+    if argv and argv[0] == "hook":
+        try:
+            return cmd_hook()
+        except Exception:
+            return 0  # never block a turn
+    r = collect()
+    if "--json" in argv:
+        print(json.dumps(r, indent=2))
+    else:
+        print(render(r))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
