@@ -30,6 +30,18 @@ devdata pull <id> --dry-run                # 先看會拉什麼
 - 預設位置 `~/tmp2/devdata/<id>/`（`DEVDATA_DIR` 可改）。**工作站 home 只有 2 GB，不要拉進 home。**
 - 拉下來的是**副本**：不要在副本上改完就算數。產出寫回專案 repo，或之後用 `devdata push` 推回。
 - ws1 和 meow2 的 `~/tmp2` 是各自的本機硬碟，不互通：在哪台跑就在哪台拉。
+- **ws1 先 `source ~/tmp2/devtools/env.sh`**：ws1 上 mise 不能用，devdata、uv、rclone、pnpm 裝在 `~/tmp2/devtools/`
+  （腳本 `kc0506/dev-data` 的 `scripts/ws1-devtools.sh`，可重跑）。
+- Node 專案的 `pnpm install` 放 ws1 跑，不要在 meow2 跑（2026-12-22 兩次都讓整個帳號被砍，見 meow2 skill）。
+
+## 已經還原好的工作區
+
+| 位置 | 內容 | 怎麼來的 |
+|---|---|---|
+| ws1 `~/tmp2/anatomy-viewer` | kc0506/anatomy（3D 解剖 viewer）分支 `wip/snapshot-20261222` ＋ `anatomy-viewer-assets` | 依 `devdata ls -l` 裡該收藏的步驟 |
+| ws1 `~/tmp2/complete-anatomy-extract` | kc0506/complete-anatomy-extract ＋ `complete-anatomy`（萃取產物） | 同上 |
+
+工作區是可丟的副本，壞了就照 `devdata ls -l` 的步驟重建。
 
 ## 推上去（新增資料）
 
@@ -48,6 +60,6 @@ devdata pull <id> --dry-run                # 先看會拉什麼
   所以 Drive 上既有的資料夾不能直接讀，要先列進 collections.toml，由 Mac `push`（會先用使用者原本的 rclone 設定下載）。
 - 設定檔 `~/.config/devdata/rclone.conf`（600）。CSIE 工作站的 home 是共用 NFS，meow2 設好 ws1 也讀得到。
 - `devdata status` 檢查設定、rclone、能否讀到 index。讀不到時：先確認 rclone 在 PATH（meow2 由 mise 提供；
-  ws1 若 `~/.local/share` 還沒建好，mise 不能用，見 meow2 skill 的 ws1 一節），再看 token 是否失效：
+  ws1 要先 `source ~/tmp2/devtools/env.sh`），再看 token 是否失效：
   失效就在 Mac 跑 `sh ~/main/.secrets/rclone/authorize-drive-file.sh`，再 `devdata setup` 並把 rclone.conf 複製到工作站（步驟見 repo README）。
 - 安裝 CLI：`uv tool install git+ssh://git@github.com/kc0506/dev-data`（更新：`uv tool upgrade devdata`）。
