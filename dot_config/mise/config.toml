@@ -18,3 +18,5 @@ neonctl = "latest"
 "aqua:jqlang/jq" = "latest"
 mutagen = "latest"
 micromamba = "latest"
+# Cloudflare's official CLI (npm package "cf", repo cloudflare/cf); prefer it over wrangler.
+"npm:cf" = "latest"
