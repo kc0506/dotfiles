@@ -113,7 +113,7 @@ ssh meow2 'cd ~/tmp2/<proj> && export UV_CACHE_DIR=~/tmp2/.symlinks/.cache/uv HF
 ## ws1：CPU 重運算（144 核、755 GB、無 GPU）
 
 用戶建議把 CPU 類重運算（大量 ffmpeg 解碼、影格分析等）丟到 ws1（`ssh ws1`）。2026-11-28 實測：
-- **`/tmp2` 只有 root 能進**（主機重建後的狀態），home 是 2 GB quota。工作目錄放 `/tmp/$USER`。`/tmp` 是 **tmpfs（吃 RAM）**，而且是共用機器：用完清掉大檔（例如上傳的影片）。
+- ~~`/tmp2` 只有 root 能進~~：**2026-12-22 已開放**，`/tmp2/$USER` 存在（7.5 TB，ws1 本機硬碟，和 meow2 的 `/tmp2` 是不同顆、不互通）。`~/tmp2` 這個 symlink 在 NFS home 上、兩台共用，指向 `/tmp2/b10401006`，所以在 ws1 上解析到 ws1 自己的 `/tmp2`。後果：home 裡指到 `~/tmp2/.symlinks/*` 的 dotdir（`~/.local/share`、`~/.cache`…）在 ws1 上要另外建內容，否則是斷的 symlink（12-22 時 `~/.local/share` 在 ws1 還不存在，所以 mise／uv／rclone／claude 都不能用）。home 是 2 GB quota。`/tmp` 是 **tmpfs（吃 RAM）**，而且是共用機器：用完清掉大檔（例如上傳的影片）。
 - 沒有 uv：裝到 `/tmp/$USER/bin`（`curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=… INSTALLER_NO_MODIFY_PATH=1 sh`），`UV_CACHE_DIR`、`UV_PYTHON_INSTALL_DIR` 也指到 `/tmp/$USER`。有 ffmpeg、tmux、rsync。
 - **`ulimit -u` = 2048，執行緒也算在內**。每個 `uv run` 和每個 numpy（OpenBLAS）都會開一個核心一個執行緒（144 個）。24 個平行 job 會把上限用完，新的執行緒開不起來（EAGAIN），ffmpeg 回傳結束碼 245。對策：只建一個 venv，直接呼叫 `venv/bin/python`；設 `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1`；ffmpeg 加 `-threads N`；平行數抓在 16 左右。用 `ps -u $USER -L --no-headers | wc -l` 看峰值。
 - 子程序失敗要檢查結束碼。cropdetect 這類「失敗就回傳預設值」的呼叫，在資源不足時會悄悄給出錯的結果。
