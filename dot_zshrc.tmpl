@@ -106,7 +106,9 @@ command -v mise &>/dev/null && eval "$(mise activate zsh)"
 # (Ctrl+`, Ctrl+P, …). Run `zj` manually there if you do want zellij.
 # (also skipped automatically when already inside a zellij session)
 {{ if ne .machine_type "csie" -}}
-if [[ "$TERM_PROGRAM" != "vscode" ]]; then
+# Also skipped for Orca's PATH probe (ORCA_SHELL_PATH_PROBE): it SIGKILLs the shell on timeout,
+# which leaves the detached zellij server behind (2026-12-22: 489 leaked, each polling `ps`).
+if [[ "$TERM_PROGRAM" != "vscode" && -z "$ORCA_SHELL_PATH_PROBE" ]]; then
     command -v zellij &>/dev/null && eval "$(zellij setup --generate-auto-start zsh)"
 fi
 {{ end -}}
