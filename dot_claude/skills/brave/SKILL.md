@@ -43,9 +43,8 @@ BRAVE_GATE_PURPOSE="把 NTU COOL 的作業期限整理成表：只讀，不點�
 - **身分**：Gate 沿著程序祖先找到 `claude` 程序，認出是哪個 session。使用者設了「所有 Claude Code session」信任規則時不會跳視窗；
   沒有的話，同一個 session 第一次連線會跳一次同意視窗，連線前先跟使用者說一聲。
 - **背景執行用 Bash 的 `run_in_background`**。不要用 `( … ) &`、`nohup`、`disown` 讓程序脫離：祖先鏈一斷，Gate 就把它當不明程式另外詢問。
-- **開分頁一律在背景，不搶使用者焦點**：raw CDP 送 `Target.createTarget {url, background: true}`，再
-  `Target.attachToTarget {targetId, flatten: true}`，用那個 session 跑 `Runtime.evaluate`，做完 `Target.closeTarget`。
-  Playwright 的 `context.newPage()` 會切到前景；`browser.newBrowserCDPSession()` 會被 Gate 擋（`Target.attachToBrowserTarget`）。一次工作重複用同一個背景分頁。
+- **照平常的寫法開頁就好，Gate 不會讓它搶前景**：`contexts()[0].newPage()`、`page.bringToFront()`、`Target.createTarget`、`Target.activateTarget` 都能用，細節看「用真的視窗，但不搶前景」。
+  `browser.newContext()` 和 `browser.newBrowserCDPSession()` 會被 Gate 擋。一次工作重複用同一個分頁，做完關掉。
 - **範圍收窄**：只需要部分權限就申請窄一點的（限定網域、只能檢視、只限自己開的分頁）。
 - **擴充功能**：`Extensions.*`（載入、重載、移除未封裝擴充功能）與擴充功能頁面（`chrome://extensions`、`chrome-extension://`）
   需要另外的「擴充功能」權限；第一次用到時 Gate 會跳升級視窗，上面寫著要載入的資料夾。
@@ -69,8 +68,42 @@ BRAVE_GATE_PURPOSE="把 NTU COOL 的作業期限整理成表：只讀，不點�
 - CLI：`brave-automation --headless=new --remote-debugging-port=9333 …`。沒給 `--user-data-dir` 時，會自動用新的暫存 profile。
 - Playwright／Puppeteer、自己 spawn：`executablePath` 一律設成啟動腳本 `~/.local/bin/brave-automation`。**不要**用 `brave-automation path` 印出的執行檔直接啟動：那會跳過腳本加上的 `--use-mock-keychain` 等參數，macOS 會跳出「Brave Automation 想使用鑰匙圈的 Brave Safe Storage」要使用者輸入密碼（2026-12-07：一個 agent 這樣啟動 headless 實例，視窗反覆跳出）。`path` 只拿來看版本、排錯。
 - 自己組參數時也要帶 `--use-mock-keychain`；不需要 Brave 特性的 headless 量測，用 Playwright 內建的 Chromium／chrome-headless-shell 更單純。
-- port 用 9333 以上。用完要關掉自己開的實例。預設用 headless：有視窗的實例啟動時會變成作用中的 app，搶走使用者的焦點。
+- port 用 9333 以上。用完要關掉自己開的實例。
+- 沒帶 `--headless` 的啟動會被腳本拒絕（視窗一開就搶走前景，`open -g` 也一樣）。需要真的視窗時用 `brave-automation window`，見下一節。
 - 不要直接執行 `/Applications/Brave Browser.app` 開 headless：macOS 會把它當成使用者的 Brave，使用者點 Dock 時只會喚醒那個沒有視窗的程序。
+
+## 用真的視窗，但不搶前景
+
+真的 Brave 視窗可以在背景操作，不必退回 headless。兩種都用 `connectOverCDP`，程式照平常寫：
+
+| 要什麼 | 怎麼連 |
+|---|---|
+| 使用者的 Brave（登入狀態、現有分頁） | `connectOverCDP('http://127.0.0.1:9322')` |
+| 乾淨的、有視窗的 Brave（真的 GPU、真的更新率） | 背景執行 `brave-automation window --port 9340`，再 `connectOverCDP('http://127.0.0.1:9340')`；結束那個程序就一起關掉 |
+
+**先確認 Gate 的版本**：`brave-gate help` 列得出 `foreground` 才是新版。列不出來就是舊版：`newPage()`、`bringToFront()` 會搶前景，只能用 raw CDP `Target.createTarget({ url, background: true })`；`brave-automation window` 也會拒絕啟動。
+
+Gate 做的事：
+
+- 新分頁、新視窗一律開在背景，寫了 `background: false` 也一樣。
+- `bringToFront()` 改成焦點模擬：頁面以為自己在最前面（有焦點、visible、照常繪製），畫面沒有真的切過去。`Target.activateTarget` 只回成功，什麼都不做。
+- 點擊讓頁面自己開新分頁或 popup（`target=_blank`、`window.open`）時，Brave 會先跳到前面，Gate 再立刻把前景還給原本的 app，約 10 毫秒，偶爾到 0.1 秒。
+
+**真的需要使用者看到畫面**（請他登入、按驗證碼、看結果）時，說明理由，之後 `page.bringToFront()` 就會真的切過去；`newPage()` 仍然留在背景：
+
+- 腳本：`BRAVE_GATE_FOREGROUND="請你在這頁登入" node script.mjs`，或網址加 `?foreground=…`。
+- MCP，或已經連著的連線：`brave-gate foreground "請你按驗證碼"`，2 分鐘內有效。
+- 不要為了省事就預設帶著它。
+- 自動化用的 Brave 要直接跳到使用者面前：`BRAVE_AUTOMATION_FOREGROUND="理由" brave-automation …`，先跟使用者說。
+
+擋不到的：
+
+- 使用者正在用 Brave、agent 的分頁又在同一個視窗時，頁面自己開的分頁會切走他正在看的分頁。會開 popup 的工作，先用 `Target.createTarget({ newWindow: true })` 開自己的視窗。
+- 把縮到最小的視窗還原（`Browser.setWindowBounds`）會蓋在使用者的視窗上面，但不會拿走鍵盤焦點。
+- 擴充功能自己開的視窗（`chrome.windows.create`）、Playwright 自帶的 Chromium 用 `headless: false` 開的視窗。
+- hook 只看得到 Bash 指令，看不到寫在腳本裡的 `open -a "Brave Automation"` 或直接執行它的執行檔。
+
+量測與測試在 brave-gate 的 `e2e/foreground.mjs`，CI 每次 push 都會在有桌面的 macOS 上跑。
 
 ## 指令與排錯
 
@@ -80,6 +113,7 @@ BRAVE_GATE_PURPOSE="把 NTU COOL 的作業期限整理成表：只讀，不點�
 | Gate 怎麼看待目前這個程序 | `brave-gate whoami` |
 | 授權清單／撤銷 | `brave-gate grants [--all]`、`brave-gate revoke <id 前綴>` |
 | 信任規則 | `brave-gate trust list`（`add`／`remove` 只在使用者要求時） |
+| 讓這個 session 接下來 2 分鐘可以切到前景 | `brave-gate foreground "理由"` |
 | 誰在跑 Brave、目前模式 | `brave-gate brave status` |
 | 切換模式（Brave 會重開一次） | `brave-gate brave mode original` ／ `brave-gate brave mode gate`（只在使用者要求時） |
 

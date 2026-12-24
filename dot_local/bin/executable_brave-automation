@@ -3,10 +3,17 @@
 # com.kc0506.brave-automation。macOS 把它當成另一個 app，headless / CDP 實例就不會
 # 搶走 Dock 上正常 Brave 的身分（否則點 Dock 只會喚醒沒有視窗的 headless 程序）。
 #
-#   brave-automation [chromium args...]   啟動（可直接當 Playwright/Puppeteer 的 executablePath）
+#   brave-automation --headless=new [chromium args...]
+#                                         啟動（可直接當 Playwright/Puppeteer 的 executablePath）
+#   brave-automation window --port <port> [chromium args...]
+#                                         真的視窗，但不搶使用者的前景：連 http://127.0.0.1:<port>
+#                                         （connectOverCDP），用 contexts()[0].newPage() 照常開頁
 #   brave-automation path                 印出 clone 的執行檔路徑
 #   brave-automation refresh              強制重建 clone
 #   brave-automation status               版本與執行中的實例
+#
+# 沒有 --headless 的啟動會被拒絕：視窗一開就變成作用中的 app，`open -g` 也擋不住（2026-12-24 實測）。
+# 真的要讓它跳到使用者面前，用 BRAVE_AUTOMATION_FOREGROUND="理由" 放行。
 #
 # 啟動前會自動檢查 Brave 是否更新過，版本不同就重建（有實例在跑時不動，沿用舊版）。
 # 沒給 --user-data-dir 時自動用新的暫存 profile，絕不碰正常 Brave 的 profile。
@@ -75,14 +82,44 @@ case "${1:-}" in
     pids=$(instances)
     if [ -n "$pids" ]; then echo "執行中:"; ps -o pid=,etime=,args= -p $(echo $pids | tr ' ' ',') | cut -c1-160; else echo "執行中:    無"; fi
     exit 0 ;;
-  -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
+  -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
 esac
+
+mode=plain
+port=""
+if [ "${1:-}" = window ]; then
+  mode=window; shift
+  case "${1:-}" in
+    --port) port="${2:-}"; shift; [ $# -gt 0 ] && shift ;;
+    --port=*) port="${1#--port=}"; shift ;;
+  esac
+  case "$port" in ''|*[!0-9]*) log "用法：brave-automation window --port <port> [chromium args...]"; exit 2 ;; esac
+  GATE="${BRAVE_GATE_BIN:-$(command -v brave-gate || true)}"
+  # 沒有 foreground 這個指令的舊版 Gate 不會把新分頁留在背景
+  if [ -z "$GATE" ] || ! "$GATE" help 2>/dev/null | grep -q '^  foreground'; then
+    log "window 需要會把分頁留在背景的 brave-gate（有 \`brave-gate foreground\` 指令的版本），現在裝的沒有。"; exit 1
+  fi
+else
+  quiet=0
+  for a in "$@"; do case "$a" in --headless|--headless=*|--version|--product-version) quiet=1 ;; esac; done
+  if [ $quiet = 0 ]; then
+    if [ -z "${BRAVE_AUTOMATION_FOREGROUND:-}" ]; then
+      log "沒有啟動：少了 --headless，視窗會搶走使用者的前景。"
+      log "  一般測試：加 --headless=new（Playwright：headless: true）"
+      log "  需要真的視窗：brave-automation window --port 9340，再 connectOverCDP('http://127.0.0.1:9340')，視窗留在背景"
+      log "  一定要跳到使用者面前：先跟使用者說，再設 BRAVE_AUTOMATION_FOREGROUND=\"理由\""
+      exit 2
+    fi
+    log "有視窗的啟動，會到前景：$BRAVE_AUTOMATION_FOREGROUND"
+  fi
+fi
 
 ensure
 
 extra=(--use-mock-keychain --password-store=basic --no-first-run --no-default-browser-check)
 has_udd=0
-for a in "$@"; do case "$a" in --user-data-dir|--user-data-dir=*) has_udd=1 ;; esac; done
+udd=""
+for a in "$@"; do case "$a" in --user-data-dir=*) has_udd=1; udd="${a#--user-data-dir=}" ;; --user-data-dir) has_udd=1 ;; esac; done
 if [ $has_udd = 0 ]; then
   tmpdir="${TMPDIR:-/tmp}"
   udd="${tmpdir%/}/brave-automation/$(date +%Y%m%d-%H%M%S)-$$"
@@ -103,4 +140,31 @@ for a in "$@"; do
   set -- "$@" "$a"
 done
 
-exec "$BIN" "${extra[@]}" "$@"
+[ $mode = window ] || exec "$BIN" "${extra[@]}" "$@"
+
+# window：Brave 啟動時不開視窗（開了就會搶前景），前面接一個自己的 Gate，由它把分頁都開在背景。
+[ -n "$udd" ] || { log "window 只接受 --user-data-dir=<路徑> 的寫法"; exit 2; }
+mkdir -p "$udd"
+active="$udd/DevToolsActivePort"
+rm -f "$active"
+brave_pid=""; gate_pid=""
+stop() {
+  trap - EXIT INT TERM
+  [ -z "$gate_pid" ] || kill "$gate_pid" 2>/dev/null || true
+  [ -z "$brave_pid" ] || kill "$brave_pid" 2>/dev/null || true
+}
+trap stop EXIT
+trap 'exit 143' INT TERM
+"$BIN" "${extra[@]}" "$@" --no-startup-window --remote-debugging-port=0 >/dev/null 2>&1 &
+brave_pid=$!
+waited=0
+until [ -s "$active" ]; do
+  kill -0 "$brave_pid" 2>/dev/null || { log "Brave 沒有起來"; exit 1; }
+  [ $waited -lt 300 ] || { log "等 Brave 的偵錯 port 逾時"; exit 1; }
+  sleep 0.1; waited=$((waited + 1))
+done
+{ read -r inner; read -r route || true; } < "$active"
+"$GATE" serve --port "$port" --upstream "ws://127.0.0.1:$inner$route" --approve allow --ephemeral --no-watch &
+gate_pid=$!
+log "視窗留在背景：connectOverCDP('http://127.0.0.1:$port')。結束這個程序就會一起關掉。"
+while kill -0 "$brave_pid" 2>/dev/null && kill -0 "$gate_pid" 2>/dev/null; do sleep 0.5; done

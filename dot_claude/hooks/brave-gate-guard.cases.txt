@@ -13,7 +13,14 @@ allow	git rm scripts/brave-debug.sh
 allow	git commit -m "remove brave-debug.sh; npm run brave is gone"
 allow	python3 - <<'EOF'\nprint("never start Brave Browser.app with --remote-debugging-port")\nEOF
 allow	brave-automation --headless=new --remote-debugging-port=9333 about:blank
-allow	open -g -n -a "/Users/me/Applications/Brave Automation.app" --args --remote-debugging-port=9340
+DENY	open -g -n -a "/Users/me/Applications/Brave Automation.app" --args --remote-debugging-port=9340
+DENY	open -na "Brave Automation" --args --headless=new
+DENY	open -b com.kc0506.brave-automation
+DENY	"$HOME/Applications/Brave Automation.app/Contents/MacOS/Brave Browser" --remote-debugging-port=9340
+allow	brave-automation status
+allow	ls "/Users/me/Applications/Brave Automation.app"
+allow	open -a TextEdit --args "Brave Automation"
+allow	grep -rn 'open -na "Brave Automation"' .
 allow	lsof -nP -iTCP:9222 -sTCP:LISTEN
 allow	curl -s http://127.0.0.1:9322/json/version
 allow	open -a "Brave Launcher" https://example.com

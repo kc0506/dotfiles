@@ -3,8 +3,9 @@
 
 Denies commands that would bypass the gate: relaunching the real Brave with --remote-debugging-port,
 reading Brave's DevToolsActivePort, connecting a network tool straight to Brave's debugging port 9222,
-or running the retired brave-debug helpers. The automation clone (`brave-automation`,
-"Brave Automation.app") is not affected.
+or running the retired brave-debug helpers. The automation clone is started only through its script,
+`brave-automation`: `open -a "Brave Automation"` or running the app's binary skips the checks there that
+keep a window from taking the user's foreground.
 
 Commands are parsed with shlex, so text that only *mentions* these names (grep patterns, sed scripts,
 commit messages) is not blocked; only what would actually run is.
@@ -79,6 +80,21 @@ def launches_real_brave_with_debugging(cmd: str) -> bool:
     return False
 
 
+def launches_automation_around_its_script(cmd: str) -> bool:
+    for argv in commands(cmd):
+        exe = argv[0]
+        if "Brave Automation.app/Contents/MacOS/" in exe:
+            return True
+        if os.path.basename(exe) == "open":
+            # what comes after --args belongs to the app being opened
+            own = argv[1 : argv.index("--args")] if "--args" in argv else argv[1:]
+            for a in own:
+                name = os.path.basename(a.rstrip("/"))
+                if name in ("Brave Automation", "Brave Automation.app") or a == "com.kc0506.brave-automation":
+                    return True
+    return False
+
+
 def reads_active_port(cmd: str) -> bool:
     return any(
         os.path.basename(argv[0]) in READERS and any("Brave-Browser/DevToolsActivePort" in a for a in argv[1:])
@@ -107,6 +123,12 @@ RULES = [
     (
         launches_real_brave_with_debugging,
         "不要帶遠端偵錯參數啟動使用者的 Brave：它由 brave-host 管理，另開偵錯通道會繞過 Brave Gate。",
+    ),
+    (
+        launches_automation_around_its_script,
+        "「Brave Automation」一律用 ~/.local/bin/brave-automation 啟動（Playwright 的 executablePath 也設成它）："
+        "用 open 或直接跑執行檔會跳過腳本，視窗會搶走使用者的前景，也會跳鑰匙圈密碼視窗。"
+        "需要真的視窗時，照 brave skill 的「用真的視窗，但不搶前景」。",
     ),
     (reads_active_port, "不要直接讀 Brave 的 DevToolsActivePort 去連 Brave 本體。"),
     (hits_brave_port, "9222 是 Brave 本體的 debug port，不要直接連。"),
