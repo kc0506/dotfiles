@@ -91,4 +91,16 @@ if [ $has_udd = 0 ]; then
   extra+=(--user-data-dir="$udd")
 fi
 
+# Chromium 每次啟動都會在 /private/var/folders/…/X/<bundle id>.code_sign_clone 複製一整份 app
+# （約 2,000 個檔案），headless 結束時不會清掉；跑一輪 e2e 就留下幾百份（2026-12-24：一個下午 2,000 多份）。
+# 它只為了瀏覽器邊跑邊更新時簽章仍有效；這份 clone 有實例在跑就不重建，用不到，所以關掉。
+# 重複的 --disable-features 只有最後一個算數（Playwright 會自己帶一個），因此要併進呼叫者給的值。
+NO_CLONE=MacAppCodeSignClone
+extra+=(--disable-features="$NO_CLONE")
+for a in "$@"; do
+  shift
+  case "$a" in --disable-features=*) a="$a,$NO_CLONE" ;; esac
+  set -- "$@" "$a"
+done
+
 exec "$BIN" "${extra[@]}" "$@"
